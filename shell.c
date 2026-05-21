@@ -4,16 +4,29 @@
 #include <ctype.h>
 #include <stdlib.h>
 #include <unistd.h>
+#include <sys/wait.h>
+#include <signal.h>
 
 // Prototipos
 char** tokenizer(char* cmd);
+void fchild(int);   // manejador de la señal sigchld
+
 
 // Programa principal
 int main(int argc, char **argv) {
+    // Instala el handler SIGCHLD
+    signal(SIGCHLD, fchild);
+
     pid_t pid;
     char comando[256];  // buffer de 256
 
+    // Shell activo
     while (1) {
+        int status;
+        int background = 0; // Asumo que es foreground
+
+        printf(">> ");
+        fflush(stdout);
         fgets(comando, sizeof(comando), stdin); // Se ingresa el siguiente comando
         comando[strcspn(comando, "\n")] = '\0'; // Eliminar el salto de linea
 
@@ -21,20 +34,33 @@ int main(int argc, char **argv) {
             break;  // Termina con "exit"
         }
 
-        pid=fork();
+        char ** args = tokenizer(comando);
+        int length = 0;
+
+        while (args[length] != NULL) length++;
+
+
+        if (length > 0 && strcmp("&", args[length-1]) == 0){
+            background = 1;
+            args[length-1] = NULL; // Se quita el &
+        }
+
+        pid = fork();
 
         if(pid == 0) {  // Proceso hijo
-            char ** args = tokenizer(comando);
-
             execvp(args[0], args); 
+            fprintf(stderr, "Sos un boludo. Ese comando no existe.\n");
+            _exit(1);
 
-            for(int i = 0; sizeof(args)/sizeof(args[0]) + 1; i++) {
+            for(int i = 0; length + 1; i++) {
                 free(args[i]);  // Liberar memoria de las palabras
             }
 
-            free(args); // Liberar memoria del array
+            free(args); // Liberar memoria del array    
+            exit(42);   // El hijo termina con un exit code 42       
         }
 
+        if (!background) wait(&status);
     }
     
     return 0;
@@ -70,4 +96,27 @@ char** tokenizer(char* cmd) {
     args[k] = NULL;   
     
     return args;
+}
+
+// Handler de la señal de SIGCHLD para matar zombies
+void fchild(int signo) {
+    int estado = 0;
+    pid_t pidh;
+
+    // Verifico si hay procesos background finalizados (zombies) 
+    while ((pidh = waitpid(-1, &estado, WNOHANG)) > 0) {
+        char buf[128];
+        int len = 0;
+
+        len += snprintf(buf + len, sizeof(buf) - len, "Proceso [%d] finalizado, retorno ", pidh);
+        if (WIFEXITED(estado)) {
+            len += snprintf(buf + len, sizeof(buf) - len, "%d", WEXITSTATUS(estado));
+        } else if (WIFSIGNALED(estado)) {
+            len += snprintf(buf + len, sizeof(buf) - len, "%d", WTERMSIG(estado));
+        } else {
+            len += snprintf(buf + len, sizeof(buf) - len, "%d", estado);
+        }
+        len += snprintf(buf + len, sizeof(buf) - len, "\n>> "); // Imprime de nuevo el prompt 
+        write(STDOUT_FILENO, buf, len);
+    }
 }
